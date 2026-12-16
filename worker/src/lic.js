@@ -109,8 +109,15 @@ const SETTINGS_FIELDS = [
   ["email", "連絡先メール", "例: support@example.com"],
   ["address", "所在地", "空欄なら「請求があれば遅滞なく開示します」と表示"],
   ["phone", "電話番号", "空欄なら「請求があれば遅滞なく開示します」と表示"],
+  ["trialDays", "無料お試しの日数(0でお試しなし)", "3"],
 ];
 const settings = async (env) => (await getJSON(env, "lic_settings", {})) || {};
+const trialDays = (s) => {
+  const n = parseInt(s.trialDays ?? "3", 10);
+  return Number.isFinite(n) ? Math.max(0, Math.min(30, n)) : 3;
+};
+const addDays = (ymd, n) => new Date(Date.parse(ymd + "T00:00:00Z") + n * 86400e3).toISOString().slice(0, 10);
+const norm = (x) => String(x || "").toLowerCase().replace(/[\s　・.]/g, "");
 
 const STYLE = `<meta name="viewport" content="width=device-width,initial-scale=1"><style>
 :root{--g:#B08D57;--bg:#fffaf1;--line:#efe5d3}*{box-sizing:border-box}
@@ -132,14 +139,14 @@ async function applyPage(env, url) {
   const s = await settings(env);
   const html = `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>お申し込み｜トーカレアシスタント</title>${STYLE}</head><body>
 <header>トーカレアシスタント お申し込み</header><main>
-<div class="card"><h2>料金</h2><div class="big">月額 ${PRICE.toLocaleString()}円(税込)</div><div class="s">お試し期間はありません。お振込みを確認した日から1か月ご利用いただけます。</div></div>
+<div class="card"><h2>料金</h2><div class="big">月額 ${PRICE.toLocaleString()}円(税込)</div><div class="s">${trialDays(s) ? `申し込むとすぐ <b>${trialDays(s)}日間無料</b>で試せます(キーがこの画面に出ます)。続ける場合はお振込みで、残りの日数に1か月が足されます。` : "お振込みを確認した日から1か月ご利用いただけます。"}</div></div>
 <div class="card"><h2>1. 申し込む</h2>
 <form method="post"><label>お名前</label><input name="name" required maxlength="40">
 <label>メールアドレス(ライセンスキーをお送りします)</label><input name="email" type="email" required maxlength="80">
 <label>振込名義(カタカナ)</label><input name="kana" required maxlength="40" placeholder="例: ヤマダ タロウ">
 <button>申し込む</button></form></div>
-<div class="card"><h2>2. 振り込む</h2><p>${s.bank ? esc(s.bank) : "(振込先は準備中です)"}</p><div class="s">毎月の継続は、ネットバンクの「定額自動振込」が便利です。振込手数料はご負担ください。</div></div>
-<div class="card"><h2>3. キーが届く</h2><p>入金を確認でき次第、メールでライセンスキーをお送りします。導入マニュアルの「CONFIG」に <b>LICENSE_KEY=届いたキー</b> の1行を足してください。</p></div>
+<div class="card"><h2>2. 振り込む${trialDays(s) ? "(続ける場合)" : ""}</h2><p>${s.bank ? esc(s.bank) : "(振込先は準備中です)"}</p><div class="s">毎月の継続は、ネットバンクの「定額自動振込」が便利です。振込手数料はご負担ください。</div></div>
+<div class="card"><h2>3. キーを入れる</h2><p>${trialDays(s) ? "申し込み直後に表示されるキー(お試し)を" : "入金確認後にメールでお送りするキーを"}、導入マニュアルの「CONFIG」に <b>LICENSE_KEY=キー</b> の1行で足してください。お振込み後も同じキーのまま使えます。</p></div>
 <p class="s"><a href="/lic/law">特定商取引法に基づく表記</a></p></main></body></html>`;
   return new Response(html, { headers: H });
 }
@@ -148,13 +155,32 @@ async function applySubmit(req, env, url) {
   const f = await req.formData();
   const a = { name: String(f.get("name") || "").slice(0, 40), email: String(f.get("email") || "").slice(0, 80), kana: String(f.get("kana") || "").slice(0, 40), at: jstDate() };
   if (!a.name || !a.email) return Response.redirect(`${url.origin}/lic/apply`, 303);
+  const s = await settings(env);
+  const days = trialDays(s);
+  const all = await getJSON(env, "licenses", {});
+  const trials = await getJSON(env, "lic_trials", []);
+  // お試しは1人1回: 同じメール・同じ振込名義では出さない
+  const used = trials.some((t) => norm(t.email) === norm(a.email) || (norm(a.kana) && norm(t.kana) === norm(a.kana)))
+    || Object.values(all).some((l) => norm(l.email) === norm(a.email));
+  const page = (body) => new Response(`<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>受け付けました</title>${STYLE}</head><body><header>受け付けました</header><main>${body}</main></body></html>`, { headers: H });
+  const bank = `<p>${s.bank ? esc(s.bank) : "(振込先は準備中です)"}</p><p class="s">名義は「${esc(a.kana)}」でお願いします。</p>`;
+  if (days && !used) {
+    const today = jstDate();
+    const k = newKey();
+    all[k] = { name: a.name, email: a.email, kana: a.kana, until: addDays(today, days - 1), since: today, pays: [], memo: "", trial: true };
+    await putJSON(env, "licenses", all);
+    trials.push({ email: a.email, kana: a.kana, at: today });
+    await putJSON(env, "lic_trials", trials.slice(-2000));
+    return page(`<div class="card" style="border-color:#B08D57"><h2>お試しのライセンスキー(${days}日間・${esc(all[k].until)}まで)</h2>
+<p class="big k" style="font-size:20px">${esc(k)}</p><p>導入マニュアルの「CONFIG」に、次の1行を足してください。</p><pre style="background:#1d1a16;color:#f3e6cc;border-radius:10px;padding:10px;overflow-x:auto">LICENSE_KEY=${esc(k)}</pre>
+<p class="s">この画面は保存(スクリーンショット)しておいてください。</p></div>
+<div class="card"><h2>続ける場合は ${PRICE.toLocaleString()}円をお振込み</h2>${bank}<p class="s">確認でき次第、同じキーの期限を1か月延ばします(お試しの残り日数もそのまま)。</p></div>`);
+  }
   const list = await getJSON(env, "lic_pending", []);
   if (list.length < 300) list.push(a);
   await putJSON(env, "lic_pending", list);
-  const s = await settings(env);
-  return new Response(`<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>受け付けました</title>${STYLE}</head><body><header>受け付けました</header><main>
-<div class="card"><h2>お振込みをお願いします</h2><div class="big">${PRICE.toLocaleString()}円</div><p>${s.bank ? esc(s.bank) : "(振込先は準備中です)"}</p>
-<p>名義は「${esc(a.kana)}」でお願いします。入金を確認でき次第、${esc(a.email)} にライセンスキーをお送りします。</p></div></main></body></html>`, { headers: H });
+  return page(`<div class="card"><h2>お振込みをお願いします</h2>${used && days ? '<p class="s">お試しは1回までのため、今回はお振込み後のご利用開始になります。</p>' : ""}<div class="big">${PRICE.toLocaleString()}円</div>${bank}
+<p>入金を確認でき次第、${esc(a.email)} にライセンスキーをお送りします。</p></div>`);
 }
 
 async function lawPage(env) {
@@ -162,7 +188,7 @@ async function lawPage(env) {
   const hide = "請求があった場合は遅滞なく開示します";
   const rows = [
     ["販売事業者", s.seller || "(準備中)"], ["所在地", s.address || hide], ["電話番号", s.phone || hide], ["メールアドレス", s.email || "(準備中)"],
-    ["販売価格", `月額 ${PRICE.toLocaleString()}円(税込)`], ["商品代金以外の必要料金", "振込手数料、インターネット接続料金、Claude API の利用料(お客様のアカウントに直接請求されます)"],
+    ["販売価格", `月額 ${PRICE.toLocaleString()}円(税込)${trialDays(s) ? `。お申し込みから${trialDays(s)}日間は無料でお試しいただけます(お一人様1回)` : ""}`], ["商品代金以外の必要料金", "振込手数料、インターネット接続料金、Claude API の利用料(お客様のアカウントに直接請求されます)"],
     ["支払方法", "銀行振込(前払い)"], ["支払時期", "ご利用開始前・各月の更新前"], ["提供時期", "入金確認後、メールでライセンスキーをお送りします"],
     ["返品・キャンセル", "デジタル商品の性質上、入金後の返金には応じかねます。次月分のお振込みをしなければ自動で終了します"],
     ["動作環境", "iPhone(Safari)/ Android(Firefox)/ パソコン(Chrome・Edge・Firefox)。トーカレのアカウントと Gmail が必要です"],
@@ -204,6 +230,7 @@ async function adminPost(req, env, url) {
       // 入金を確認: 期限内ならその期限から、切れていたら今日から1か月
       l.until = addMonth(l.until >= today ? l.until : today);
       l.stopped = false;
+      l.trial = false;
       (l.pays = l.pays || []).push(today);
     } else if (act === "undo" && l.pays?.length) {
       // 押し間違いの取り消し(1か月戻す)
@@ -229,7 +256,7 @@ async function adminPage(env, url) {
     const st = l.stopped ? '<span class="ng">停止中</span>' : d < 0 ? '<span class="ng">期限切れ</span>' : d <= 3 ? `<span class="ng">あと${d}日</span>` : `<span class="ok">あと${d}日</span>`;
     const btn = (act, label, cls = "") => `<form method="post" style="display:inline"${act === "delete" ? ` onsubmit="return confirm('このお客さんを削除しますか？(元に戻せません)')"` : ""}><input type="hidden" name="act" value="${act}"><input type="hidden" name="key" value="${esc(k)}"><button class="${cls}">${label}</button></form>`;
     return `<tr><td><b>${esc(l.name)}</b><br><span class="s">${esc(l.kana)}<br>${esc(l.email)}</span><br><span class="k">${esc(k)}</span></td>
-<td>${esc(l.until)}<br>${st}<br><span class="s">入金 ${(l.pays || []).length}回${l.seen ? `・最終利用 ${esc(l.seen)}` : ""}</span></td></tr>
+<td>${esc(l.until)}${l.trial ? ' <span class="s" style="background:#fff3dc;border-radius:8px;padding:1px 6px">お試し</span>' : ""}<br>${st}<br><span class="s">入金 ${(l.pays || []).length}回${l.seen ? `・最終利用 ${esc(l.seen)}` : ""}</span></td></tr>
 <tr><td colspan="2"><div class="row">${btn("extend", "入金確認 ＋1か月")}${btn("undo", "取り消し", "sub")}${btn("stop", l.stopped ? "再開" : "停止", "sub")}${btn("delete", "削除", "red")}</div></td></tr>`;
   }).join("");
   const pend = pending.map((a, i) => `<tr><td><b>${esc(a.name)}</b>(${esc(a.kana)})<br><span class="s">${esc(a.email)}・${esc(a.at)}</span></td><td>
@@ -238,13 +265,15 @@ async function adminPage(env, url) {
 <form method="post" style="display:inline"><input type="hidden" name="act" value="drop"><input type="hidden" name="pending" value="${i}"><button class="red">削除</button></form></td></tr>`).join("");
   const nl = fresh && all[fresh];
   const mail = nl ? `${nl.name} 様\n\nお振込みを確認しました。ありがとうございます。\nライセンスキーは次のとおりです(ご利用期限: ${nl.until})。\n\n${fresh}\n\n導入マニュアルの「CONFIG」に、次の1行を足してください。\nLICENSE_KEY=${fresh}\n\n${s.seller || ""}` : "";
-  const active = Object.values(all).filter((l) => !l.stopped && l.until >= today).length;
+  const live = Object.values(all).filter((l) => !l.stopped && l.until >= today);
+  const active = live.filter((l) => !l.trial).length;
+  const trying = live.length - active;
   const html = `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>ライセンス管理</title>${STYLE}</head><body>
 <header>ライセンス管理</header><main>
 ${nl ? `<div class="card" style="border-color:#B08D57"><h2>キーを発行しました → この文面をメールで送ってください</h2><textarea rows="10" id="m" readonly>${esc(mail)}</textarea>
 <div class="row"><button type="button" onclick="navigator.clipboard.writeText(document.getElementById('m').value).then(()=>this.textContent='コピーしました')">文面をコピー</button>
 <a class="btn sub" style="background:#fff;color:#B08D57;border:1px solid #B08D57" href="mailto:${esc(nl.email)}?subject=${encodeURIComponent("トーカレアシスタント ライセンスキー")}&body=${encodeURIComponent(mail)}">メールアプリで開く</a></div></div>` : ""}
-<div class="card"><h2>いま有効 ${active}人・月 ${(active * PRICE).toLocaleString()}円</h2><div class="s">申し込みページ: <a href="/lic/apply">${esc(url.origin)}/lic/apply</a>(これをお客さんに送る)</div></div>
+<div class="card"><h2>有料 ${active}人・月 ${(active * PRICE).toLocaleString()}円${trying ? `　お試し中 ${trying}人` : ""}</h2><div class="s">申し込みページ: <a href="/lic/apply">${esc(url.origin)}/lic/apply</a>(これをお客さんに送る)</div></div>
 <div class="card"><h2>新しい申し込み ${pending.length}件</h2>${pending.length ? `<table>${pend}</table>` : '<div class="s">まだありません</div>'}</div>
 <div class="card"><h2>お客さん ${Object.keys(all).length}人</h2>${rows ? `<table>${rows}</table>` : '<div class="s">まだいません</div>'}
 <details style="margin-top:10px"><summary class="s">申し込みなしで手入力で発行する</summary><form method="post"><input type="hidden" name="act" value="issue">
