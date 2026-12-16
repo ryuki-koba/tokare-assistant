@@ -37,7 +37,11 @@ export async function licenseState(env) {
   const cache = await getJSON(env, "lic_cache", null);
   if (cache && Date.now() - cache.at < 6 * 3600e3 && cache.key === env.LICENSE_KEY) return cache;
   try {
-    const r = await fetch(`${env.LICENSE_SERVER}/lic/check?key=${encodeURIComponent(env.LICENSE_KEY)}`, { signal: AbortSignal.timeout(8000) });
+    // このツール(Worker)ごとの番号。1つのキーを複数人で使い回せないようにする
+    const tok = (await env.KV.get("assist_token")) || "";
+    const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(tok + ":inst"));
+    const inst = [...new Uint8Array(h)].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
+    const r = await fetch(`${env.LICENSE_SERVER}/lic/check?key=${encodeURIComponent(env.LICENSE_KEY)}&inst=${inst}`, { signal: AbortSignal.timeout(8000) });
     const d = await r.json();
     const v = { ok: !!d.ok, until: d.until || "", days: d.days ?? -1, reason: d.ok ? "" : d.reason || "expired", apply: d.apply || "", at: Date.now(), key: env.LICENSE_KEY };
     await putJSON(env, "lic_cache", v);
@@ -51,6 +55,7 @@ export async function licenseState(env) {
 export function expiredScript(st) {
   const msg = st.reason === "nokey"
     ? "ライセンスキーが設定されていません。CONFIG に LICENSE_KEY を足して、セットアップをもう一度実行してください。"
+    : st.reason === "other" ? "このライセンスキーは別の環境で使われています。1つのキーは1人(1つの環境)でのみ使えます。入れ直した場合は販売者にご連絡ください。"
     : `ご利用期限(${st.until || "—"})が切れています。お振込みを確認でき次第、自動で再開します。`;
   return `(() => {
   const d = document.createElement("div");
@@ -96,10 +101,20 @@ async function check(env, url) {
   const apply = `${url.origin}/lic/apply`;
   if (!lic) return new Response(JSON.stringify({ ok: false, reason: "unknown", apply }), { headers: J });
   if (lic.stopped) return new Response(JSON.stringify({ ok: false, reason: "stopped", until: lic.until, apply }), { headers: J });
+  // 1つのキーは1つの環境だけ: 最初に使った環境に紐づける(管理画面で解除できる)
+  const inst = (url.searchParams.get("inst") || "").slice(0, 32);
+  if (inst && lic.inst && lic.inst !== inst) {
+    const all = await getJSON(env, "licenses", {});
+    if (all[key]) { all[key].other = jstDate(); await putJSON(env, "licenses", all); }
+    return new Response(JSON.stringify({ ok: false, reason: "other", until: lic.until, apply }), { headers: J });
+  }
   const days = daysLeft(lic.until);
-  lic.seen = jstDate();
   const all = await getJSON(env, "licenses", {});
-  if (all[key] && all[key].seen !== lic.seen) { all[key].seen = lic.seen; await putJSON(env, "licenses", all); }
+  if (all[key] && (all[key].seen !== jstDate() || (inst && !all[key].inst))) {
+    all[key].seen = jstDate();
+    if (inst && !all[key].inst) all[key].inst = inst;
+    await putJSON(env, "licenses", all);
+  }
   return new Response(JSON.stringify({ ok: days >= 0, until: lic.until, days, reason: days >= 0 ? "" : "expired", apply }), { headers: J });
 }
 
@@ -238,6 +253,7 @@ async function adminPost(req, env, url) {
       l.until = new Date(Date.UTC(y, m - 2, d)).toISOString().slice(0, 10);
       l.pays.pop();
     } else if (act === "stop") l.stopped = !l.stopped;
+    else if (act === "unbind") { delete l.inst; delete l.other; }
     else if (act === "delete") delete all[key];
     await putJSON(env, "licenses", all);
   }
@@ -256,8 +272,8 @@ async function adminPage(env, url) {
     const st = l.stopped ? '<span class="ng">停止中</span>' : d < 0 ? '<span class="ng">期限切れ</span>' : d <= 3 ? `<span class="ng">あと${d}日</span>` : `<span class="ok">あと${d}日</span>`;
     const btn = (act, label, cls = "") => `<form method="post" style="display:inline"${act === "delete" ? ` onsubmit="return confirm('このお客さんを削除しますか？(元に戻せません)')"` : ""}><input type="hidden" name="act" value="${act}"><input type="hidden" name="key" value="${esc(k)}"><button class="${cls}">${label}</button></form>`;
     return `<tr><td><b>${esc(l.name)}</b><br><span class="s">${esc(l.kana)}<br>${esc(l.email)}</span><br><span class="k">${esc(k)}</span></td>
-<td>${esc(l.until)}${l.trial ? ' <span class="s" style="background:#fff3dc;border-radius:8px;padding:1px 6px">お試し</span>' : ""}<br>${st}<br><span class="s">入金 ${(l.pays || []).length}回${l.seen ? `・最終利用 ${esc(l.seen)}` : ""}</span></td></tr>
-<tr><td colspan="2"><div class="row">${btn("extend", "入金確認 ＋1か月")}${btn("undo", "取り消し", "sub")}${btn("stop", l.stopped ? "再開" : "停止", "sub")}${btn("delete", "削除", "red")}</div></td></tr>`;
+<td>${esc(l.until)}${l.trial ? ' <span class="s" style="background:#fff3dc;border-radius:8px;padding:1px 6px">お試し</span>' : ""}<br>${st}<br><span class="s">入金 ${(l.pays || []).length}回${l.seen ? `・最終利用 ${esc(l.seen)}` : ""}</span>${l.other ? `<br><span class="ng">⚠ 別の環境で使われそうになりました(${esc(l.other)})</span>` : ""}</td></tr>
+<tr><td colspan="2"><div class="row">${btn("extend", "入金確認 ＋1か月")}${btn("undo", "取り消し", "sub")}${btn("stop", l.stopped ? "再開" : "停止", "sub")}${l.inst ? btn("unbind", "環境の紐づけ解除", "sub") : ""}${btn("delete", "削除", "red")}</div></td></tr>`;
   }).join("");
   const pend = pending.map((a, i) => `<tr><td><b>${esc(a.name)}</b>(${esc(a.kana)})<br><span class="s">${esc(a.email)}・${esc(a.at)}</span></td><td>
 <form method="post" style="display:inline"><input type="hidden" name="act" value="issue"><input type="hidden" name="pending" value="${i}">
