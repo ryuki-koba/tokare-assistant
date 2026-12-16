@@ -5,7 +5,7 @@ import LOADER from "./loader.user.js";
 import { getKnowledge, renderKnowledge, saveKnowledge, knowledgePage } from "./knowledge.js";
 import { fitScore, recordEvent, getCloud, setCloud, statsPage } from "./extras.js";
 import { installPage } from "./install.js";
-import { licenseState, expiredScript, soonBanner } from "./lic.js";
+import { licenseState, expiredScript, soonBanner, renewLicense } from "./lic.js";
 
 const CORS = {
   "Access-Control-Allow-Origin": "https://tokyo-calendar-date.jp",
@@ -60,6 +60,12 @@ export async function assistApi(req, env, url) {
   }
 
   if (!(await authed(req, env, url))) return json({ error: "unauthorized" }, 401);
+
+  // 合言葉で延長(期限切れでも使えるように、止める前に受け付ける)
+  if (url.pathname === "/assist/renew" && req.method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    return json(await renewLicense(env, String(b.pass || "")));
+  }
 
   // 月額ライセンスが切れていたら、ここから先の機能は止める
   if (!(await licenseState(env)).ok) return json({ error: "ご利用期限が切れています。お振込みで再開します" }, 402);
