@@ -2,7 +2,12 @@ name: セットアップ
 # 最初に1回「Run workflow」を押すだけ。Cloudflare の準備 → 公開 → トーカレに初ログイン → 導入リンクを表示 まで全部自動。
 # (worker/ を変えたときも自動で更新されます)
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      subdomain:
+        description: "(任意)URLの名前を変える(例: toukare-assist)。変えるとスマホへの入れ直しが1回必要"
+        required: false
+        default: ""
   push:
     branches: [main]
     paths: ["worker/**", "richmenu/**", ".github/workflows/setup.yml"]
@@ -63,6 +68,12 @@ jobs:
           fi
           sed -i "s/^id = .*/id = \"$KV\"/" worker/wrangler.toml
           SUB=$(curl -sS -H "$H" "$API/accounts/$ACC/workers/subdomain" | jq -r '.result.subdomain // empty')
+          WANT="${{ inputs.subdomain }}"
+          if [ -n "$WANT" ] && [ "$WANT" != "$SUB" ]; then
+            for n in "$WANT" "$WANT-$(openssl rand -hex 2)" "$WANT-$(openssl rand -hex 3)"; do
+              if curl -fsS -X PUT -H "$H" -H "Content-Type: application/json" -d "{\"subdomain\":\"$n\"}" "$API/accounts/$ACC/workers/subdomain" > /dev/null; then SUB="$n"; echo "URL の名前を $n に変えました"; break; fi
+            done
+          fi
           if [ -z "$SUB" ]; then
             SUB="toukare-$(echo "$ACC" | cut -c1-8)"
             curl -fsS -X PUT -H "$H" -H "Content-Type: application/json" -d "{\"subdomain\":\"$SUB\"}" "$API/accounts/$ACC/workers/subdomain" > /dev/null
@@ -105,7 +116,7 @@ jobs:
           set -euo pipefail
           SEED="${LINE_CHANNEL_SECRET:-$ANTHROPIC_API_KEY}"
           SECRET=$(printf '%s' "$SEED:kv" | sha256sum | cut -d' ' -f1)
-          for i in 1 2 3 4 5 6; do curl -fsS "$WORKER_URL/assist/ping" > /dev/null 2>&1 && break || sleep 5; done
+          for i in $(seq 1 60); do curl -fsS "$WORKER_URL/assist/ping" > /dev/null 2>&1 && break || sleep 5; done
           TOK=$(curl -sS -H "Authorization: Bearer $SECRET" "$WORKER_URL/api/kv/assist_token" -w '\n%{http_code}' | { read -r body; read -r code; [ "$code" = 200 ] && echo "$body" || true; })
           if [ -z "$TOK" ]; then
             TOK=$(openssl rand -hex 18)
