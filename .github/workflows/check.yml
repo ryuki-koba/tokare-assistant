@@ -1,0 +1,72 @@
+name: check
+on:
+  schedule:
+    - cron: "7 */3 * * *"   # 3時間おき (日本時間 0,3,6,9,12,15,18,21時台)
+  workflow_dispatch:
+    inputs:
+      notify:
+        description: "終わったらLINEに知らせる(LINE を使う人だけ)"
+        required: false
+        default: "1"
+      nudge:
+        description: "追いメッセージ案だけ探す"
+        required: false
+        default: ""
+      persona:
+        description: "本人のナレッジを今すぐまとめ直す"
+        required: false
+        default: ""
+      only:
+        description: "この相手だけすぐ返信案を作る(相手のID)"
+        required: false
+        default: ""
+
+concurrency:
+  group: toukare
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    # まだ設定(CONFIG)を登録していないコピーでは何もしない(赤い×やエラーメールを出さないため)
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.c.outputs.ok }}
+    steps:
+      - id: c
+        run: echo "ok=${{ secrets.CONFIG != '' || secrets.TOUKARE_EMAIL != '' }}" >> "$GITHUB_OUTPUT"
+  run:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 設定を読み込む
+        run: bash scripts/load_config.sh
+        env:
+          CONFIG: ${{ secrets.CONFIG }}
+          S_TOUKARE_EMAIL: ${{ secrets.TOUKARE_EMAIL }}
+          S_GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          S_GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          S_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          S_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          S_GOOGLE_CALENDAR_ICS: ${{ secrets.GOOGLE_CALENDAR_ICS }}
+          S_LINE_CHANNEL_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
+          S_LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
+          S_GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ hashFiles('requirements.txt') }}
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m bot.check
+        env:
+          NOTIFY: ${{ inputs.notify }}
+          ONLY: ${{ inputs.only }}
+          NUDGE_ONLY: ${{ inputs.nudge }}
+          PERSONA: ${{ inputs.persona }}

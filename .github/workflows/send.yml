@@ -1,0 +1,41 @@
+name: send
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: "送信リクエストのID(LINEから自動で入ります)"
+        required: true
+
+concurrency:
+  group: toukare
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    # まだ設定(CONFIG)を登録していないコピーでは何もしない(赤い×やエラーメールを出さないため)
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.c.outputs.ok }}
+    steps:
+      - id: c
+        run: echo "ok=${{ secrets.CONFIG != '' || secrets.TOUKARE_EMAIL != '' }}" >> "$GITHUB_OUTPUT"
+  run:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 設定を読み込む
+        run: bash scripts/load_config.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ hashFiles('requirements.txt') }}
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m bot.send "${{ inputs.request_id }}"

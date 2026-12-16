@@ -1,0 +1,59 @@
+{
+  "size": {
+    "width": 2500,
+    "height": 843
+  },
+  "selected": true,
+  "name": "toukare-menu",
+  "chatBarText": "メニュー",
+  "areas": [
+    {
+      "bounds": {
+        "x": 0,
+        "y": 0,
+        "width": 760,
+        "height": 843
+      },
+      "action": {
+        "type": "message",
+        "text": "一覧"
+      }
+    },
+    {
+      "bounds": {
+        "x": 760,
+        "y": 0,
+        "width": 760,
+        "height": 843
+      },
+      "action": {
+        "type": "message",
+        "text": "確認"
+      }
+    },
+    {
+      "bounds": {
+        "x": 1520,
+        "y": 0,
+        "width": 700,
+        "height": 843
+      },
+      "action": {
+        "type": "message",
+        "text": "追い"
+      }
+    },
+    {
+      "bounds": {
+        "x": 2220,
+        "y": 0,
+        "width": 280,
+        "height": 843
+      },
+      "action": {
+        "type": "message",
+        "text": "全部オフ"
+      }
+    }
+  ]
+}

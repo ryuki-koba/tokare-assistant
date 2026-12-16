@@ -1,0 +1,257 @@
+// 月額ライセンス(銀行振込)
+// ・販売者(あなた)の Worker: 申し込みページ / 特商法の表記 / 管理画面 / 期限の確認窓口 を持つ
+// ・お客さんの Worker: LICENSE_SERVER(販売者の URL)と LICENSE_KEY が設定されていれば、期限を確かめて切れていたら止める
+// LICENSE_SERVER が空の Worker は「販売者」として動く(期限チェックなし)。
+
+const H = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" };
+const J = { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*" };
+const PRICE = 5000;
+
+const getJSON = async (env, key, def) => {
+  const v = await env.KV.get(key);
+  return v === null ? def : JSON.parse(v);
+};
+const putJSON = (env, key, v) => env.KV.put(key, JSON.stringify(v));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const jstDate = (ms = Date.now()) => new Date(ms + 9 * 3600e3).toISOString().slice(0, 10);
+const addMonth = (ymd) => {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m, 1)); // 翌月1日
+  const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+  t.setUTCDate(Math.min(d, last));
+  return t.toISOString().slice(0, 10);
+};
+const daysLeft = (until) => Math.floor((Date.parse(until + "T23:59:59+09:00") - Date.now()) / 86400e3);
+const newKey = () => {
+  const a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const r = crypto.getRandomValues(new Uint8Array(12));
+  const s = [...r].map((b) => a[b % a.length]).join("");
+  return `TK-${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}`;
+};
+
+// ===================== お客さん側: 期限の確認 =====================
+// 6時間ごとに販売者へ問い合わせ、結果を KV に覚える。通信できないときは前回の結果を使う(一時的な障害で止めない)
+export async function licenseState(env) {
+  if (!env.LICENSE_SERVER) return { ok: true, owner: true };
+  if (!env.LICENSE_KEY) return { ok: false, reason: "nokey" };
+  const cache = await getJSON(env, "lic_cache", null);
+  if (cache && Date.now() - cache.at < 6 * 3600e3 && cache.key === env.LICENSE_KEY) return cache;
+  try {
+    const r = await fetch(`${env.LICENSE_SERVER}/lic/check?key=${encodeURIComponent(env.LICENSE_KEY)}`, { signal: AbortSignal.timeout(8000) });
+    const d = await r.json();
+    const v = { ok: !!d.ok, until: d.until || "", days: d.days ?? -1, reason: d.ok ? "" : d.reason || "expired", apply: d.apply || "", at: Date.now(), key: env.LICENSE_KEY };
+    await putJSON(env, "lic_cache", v);
+    return v;
+  } catch (e) {
+    return cache || { ok: true, offline: true };
+  }
+}
+
+// 期限切れのとき、本体の代わりに配る小さなスクリプト(トーカレの画面上にお知らせだけ出す)
+export function expiredScript(st) {
+  const msg = st.reason === "nokey"
+    ? "ライセンスキーが設定されていません。CONFIG に LICENSE_KEY を足して、セットアップをもう一度実行してください。"
+    : `ご利用期限(${st.until || "—"})が切れています。お振込みを確認でき次第、自動で再開します。`;
+  return `(() => {
+  const d = document.createElement("div");
+  d.style.cssText = "position:fixed;left:12px;right:12px;bottom:16px;z-index:9999;background:#1d1a16;color:#f3e6cc;border:1px solid #B08D57;border-radius:14px;padding:12px 14px;font:14px/1.6 -apple-system,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.4)";
+  d.innerHTML = ${JSON.stringify(`<b>トーカレアシスタント</b><br>${esc(msg)}${st.apply ? `<br><a href="${esc(st.apply)}" style="color:#e8c88e">お申し込み・お振込み先はこちら</a>` : ""}`)} + '<button style="position:absolute;right:8px;top:6px;background:none;border:0;color:#999;font-size:20px">×</button>';
+  d.querySelector("button").onclick = () => d.remove();
+  document.body.appendChild(d);
+})();`;
+}
+
+// 期限が近いとき、本体の頭に付けるお知らせ
+export function soonBanner(st) {
+  if (!st.until || st.owner || st.days > 3) return "";
+  const t = st.days <= 0 ? "今日" : `あと${st.days}日`;
+  return `(() => { try { if (sessionStorage.getItem("ta_lic_seen")) return; sessionStorage.setItem("ta_lic_seen", "1"); } catch (e) {}
+  const d = document.createElement("div");
+  d.style.cssText = "position:fixed;left:12px;right:12px;top:12px;z-index:9999;background:#fff3dc;color:#5a4320;border-radius:12px;padding:10px 36px 10px 12px;font:13px/1.5 -apple-system,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.25)";
+  d.textContent = ${JSON.stringify(`ご利用期限は ${st.until}(${t})です。継続はお振込みで。`)};
+  const x = document.createElement("button"); x.textContent = "×"; x.style.cssText = "position:absolute;right:6px;top:4px;background:none;border:0;font-size:18px;color:#999"; x.onclick = () => d.remove();
+  d.appendChild(x); document.body.appendChild(d); setTimeout(() => d.remove(), 12000);
+})();\n`;
+}
+
+// ===================== 販売者側 =====================
+export async function licApi(req, env, url) {
+  if (env.LICENSE_SERVER) return new Response("not found", { status: 404 });
+  const p = url.pathname;
+  if (p === "/lic/check") return check(env, url);
+  if (p === "/lic/apply") return req.method === "POST" ? applySubmit(req, env, url) : applyPage(env, url);
+  if (p === "/lic/law") return lawPage(env);
+  if (p.startsWith("/lic/admin")) {
+    const real = await env.KV.get("assist_token");
+    if (!real || url.searchParams.get("t") !== real) return new Response("unauthorized", { status: 401 });
+    if (req.method === "POST") return adminPost(req, env, url);
+    return adminPage(env, url);
+  }
+  return new Response("not found", { status: 404 });
+}
+
+async function check(env, url) {
+  const key = (url.searchParams.get("key") || "").trim().toUpperCase();
+  const lic = (await getJSON(env, "licenses", {}))[key];
+  const apply = `${url.origin}/lic/apply`;
+  if (!lic) return new Response(JSON.stringify({ ok: false, reason: "unknown", apply }), { headers: J });
+  if (lic.stopped) return new Response(JSON.stringify({ ok: false, reason: "stopped", until: lic.until, apply }), { headers: J });
+  const days = daysLeft(lic.until);
+  lic.seen = jstDate();
+  const all = await getJSON(env, "licenses", {});
+  if (all[key] && all[key].seen !== lic.seen) { all[key].seen = lic.seen; await putJSON(env, "licenses", all); }
+  return new Response(JSON.stringify({ ok: days >= 0, until: lic.until, days, reason: days >= 0 ? "" : "expired", apply }), { headers: J });
+}
+
+const SETTINGS_FIELDS = [
+  ["seller", "販売者名(屋号でも可)", "例: 山田太郎"],
+  ["bank", "振込先", "例: ○○銀行 渋谷支店 普通 1234567 ヤマダタロウ"],
+  ["email", "連絡先メール", "例: support@example.com"],
+  ["address", "所在地", "空欄なら「請求があれば遅滞なく開示します」と表示"],
+  ["phone", "電話番号", "空欄なら「請求があれば遅滞なく開示します」と表示"],
+];
+const settings = async (env) => (await getJSON(env, "lic_settings", {})) || {};
+
+const STYLE = `<meta name="viewport" content="width=device-width,initial-scale=1"><style>
+:root{--g:#B08D57;--bg:#fffaf1;--line:#efe5d3}*{box-sizing:border-box}
+body{margin:0;background:var(--bg);font:15px/1.7 -apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;color:#222}
+header{background:#1d1a16;color:#f3e6cc;padding:14px 16px;font-weight:bold;font-size:17px}
+main{padding:14px 16px 48px;max-width:640px;margin:0 auto}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin:0 0 12px}
+h2{font-size:16px;margin:0 0 8px;color:#6d5631}
+label{display:block;font-size:13px;color:#666;margin-top:10px}
+input,textarea{width:100%;font-size:16px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#fff;font-family:inherit}
+button,.btn{display:inline-block;border:0;background:var(--g);color:#fff;border-radius:20px;padding:9px 16px;font-size:14px;font-weight:bold;margin-top:10px;text-decoration:none;cursor:pointer}
+button.sub{background:#fff;color:var(--g);border:1px solid var(--g)}button.red{background:#fff;color:#c0392b;border:1px solid #c0392b}
+.s{font-size:12px;color:#888}table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.row{display:flex;gap:6px;flex-wrap:wrap}.k{font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all}
+.ok{color:#2e7d32}.ng{color:#c0392b}.big{font-size:22px;font-weight:bold}
+</style>`;
+
+async function applyPage(env, url) {
+  const s = await settings(env);
+  const html = `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>お申し込み｜トーカレアシスタント</title>${STYLE}</head><body>
+<header>トーカレアシスタント お申し込み</header><main>
+<div class="card"><h2>料金</h2><div class="big">月額 ${PRICE.toLocaleString()}円(税込)</div><div class="s">お試し期間はありません。お振込みを確認した日から1か月ご利用いただけます。</div></div>
+<div class="card"><h2>1. 申し込む</h2>
+<form method="post"><label>お名前</label><input name="name" required maxlength="40">
+<label>メールアドレス(ライセンスキーをお送りします)</label><input name="email" type="email" required maxlength="80">
+<label>振込名義(カタカナ)</label><input name="kana" required maxlength="40" placeholder="例: ヤマダ タロウ">
+<button>申し込む</button></form></div>
+<div class="card"><h2>2. 振り込む</h2><p>${s.bank ? esc(s.bank) : "(振込先は準備中です)"}</p><div class="s">毎月の継続は、ネットバンクの「定額自動振込」が便利です。振込手数料はご負担ください。</div></div>
+<div class="card"><h2>3. キーが届く</h2><p>入金を確認でき次第、メールでライセンスキーをお送りします。導入マニュアルの「CONFIG」に <b>LICENSE_KEY=届いたキー</b> の1行を足してください。</p></div>
+<p class="s"><a href="/lic/law">特定商取引法に基づく表記</a></p></main></body></html>`;
+  return new Response(html, { headers: H });
+}
+
+async function applySubmit(req, env, url) {
+  const f = await req.formData();
+  const a = { name: String(f.get("name") || "").slice(0, 40), email: String(f.get("email") || "").slice(0, 80), kana: String(f.get("kana") || "").slice(0, 40), at: jstDate() };
+  if (!a.name || !a.email) return Response.redirect(`${url.origin}/lic/apply`, 303);
+  const list = await getJSON(env, "lic_pending", []);
+  if (list.length < 300) list.push(a);
+  await putJSON(env, "lic_pending", list);
+  const s = await settings(env);
+  return new Response(`<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>受け付けました</title>${STYLE}</head><body><header>受け付けました</header><main>
+<div class="card"><h2>お振込みをお願いします</h2><div class="big">${PRICE.toLocaleString()}円</div><p>${s.bank ? esc(s.bank) : "(振込先は準備中です)"}</p>
+<p>名義は「${esc(a.kana)}」でお願いします。入金を確認でき次第、${esc(a.email)} にライセンスキーをお送りします。</p></div></main></body></html>`, { headers: H });
+}
+
+async function lawPage(env) {
+  const s = await settings(env);
+  const hide = "請求があった場合は遅滞なく開示します";
+  const rows = [
+    ["販売事業者", s.seller || "(準備中)"], ["所在地", s.address || hide], ["電話番号", s.phone || hide], ["メールアドレス", s.email || "(準備中)"],
+    ["販売価格", `月額 ${PRICE.toLocaleString()}円(税込)`], ["商品代金以外の必要料金", "振込手数料、インターネット接続料金、Claude API の利用料(お客様のアカウントに直接請求されます)"],
+    ["支払方法", "銀行振込(前払い)"], ["支払時期", "ご利用開始前・各月の更新前"], ["提供時期", "入金確認後、メールでライセンスキーをお送りします"],
+    ["返品・キャンセル", "デジタル商品の性質上、入金後の返金には応じかねます。次月分のお振込みをしなければ自動で終了します"],
+    ["動作環境", "iPhone(Safari)/ Android(Firefox)/ パソコン(Chrome・Edge・Firefox)。トーカレのアカウントと Gmail が必要です"],
+  ];
+  return new Response(`<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>特定商取引法に基づく表記</title>${STYLE}</head><body><header>特定商取引法に基づく表記</header><main><div class="card"><table>
+${rows.map(([k, v]) => `<tr><th style="width:9em">${k}</th><td>${esc(v)}</td></tr>`).join("")}</table></div></main></body></html>`, { headers: H });
+}
+
+async function adminPost(req, env, url) {
+  const f = await req.formData();
+  const act = f.get("act");
+  const all = await getJSON(env, "licenses", {});
+  const key = String(f.get("key") || "");
+  const today = jstDate();
+  if (act === "settings") {
+    const s = {};
+    for (const [k] of SETTINGS_FIELDS) s[k] = String(f.get(k) || "").slice(0, 200);
+    await putJSON(env, "lic_settings", s);
+  } else if (act === "issue") {
+    // 申し込み(または手入力)から発行: 今日から1か月
+    const k = newKey();
+    all[k] = { name: String(f.get("name") || "").slice(0, 40), email: String(f.get("email") || "").slice(0, 80), kana: String(f.get("kana") || "").slice(0, 40),
+      until: addMonth(today), since: today, pays: [today], memo: "" };
+    await putJSON(env, "licenses", all);
+    const idx = Number(f.get("pending"));
+    if (Number.isInteger(idx) && idx >= 0) {
+      const list = await getJSON(env, "lic_pending", []);
+      list.splice(idx, 1);
+      await putJSON(env, "lic_pending", list);
+    }
+    return Response.redirect(`${url.origin}/lic/admin?t=${url.searchParams.get("t")}&new=${k}`, 303);
+  } else if (act === "drop") {
+    const list = await getJSON(env, "lic_pending", []);
+    list.splice(Number(f.get("pending")), 1);
+    await putJSON(env, "lic_pending", list);
+  } else if (all[key]) {
+    const l = all[key];
+    if (act === "extend") {
+      // 入金を確認: 期限内ならその期限から、切れていたら今日から1か月
+      l.until = addMonth(l.until >= today ? l.until : today);
+      l.stopped = false;
+      (l.pays = l.pays || []).push(today);
+    } else if (act === "undo" && l.pays?.length) {
+      // 押し間違いの取り消し(1か月戻す)
+      const [y, m, d] = l.until.split("-").map(Number);
+      l.until = new Date(Date.UTC(y, m - 2, d)).toISOString().slice(0, 10);
+      l.pays.pop();
+    } else if (act === "stop") l.stopped = !l.stopped;
+    else if (act === "delete") delete all[key];
+    await putJSON(env, "licenses", all);
+  }
+  return Response.redirect(`${url.origin}/lic/admin?t=${url.searchParams.get("t")}`, 303);
+}
+
+async function adminPage(env, url) {
+  const all = await getJSON(env, "licenses", {});
+  const pending = await getJSON(env, "lic_pending", []);
+  const s = await settings(env);
+  const t = esc(url.searchParams.get("t"));
+  const fresh = url.searchParams.get("new");
+  const today = jstDate();
+  const rows = Object.entries(all).sort((a, b) => a[1].until.localeCompare(b[1].until)).map(([k, l]) => {
+    const d = daysLeft(l.until);
+    const st = l.stopped ? '<span class="ng">停止中</span>' : d < 0 ? '<span class="ng">期限切れ</span>' : d <= 3 ? `<span class="ng">あと${d}日</span>` : `<span class="ok">あと${d}日</span>`;
+    const btn = (act, label, cls = "") => `<form method="post" style="display:inline"${act === "delete" ? ` onsubmit="return confirm('このお客さんを削除しますか？(元に戻せません)')"` : ""}><input type="hidden" name="act" value="${act}"><input type="hidden" name="key" value="${esc(k)}"><button class="${cls}">${label}</button></form>`;
+    return `<tr><td><b>${esc(l.name)}</b><br><span class="s">${esc(l.kana)}<br>${esc(l.email)}</span><br><span class="k">${esc(k)}</span></td>
+<td>${esc(l.until)}<br>${st}<br><span class="s">入金 ${(l.pays || []).length}回${l.seen ? `・最終利用 ${esc(l.seen)}` : ""}</span></td></tr>
+<tr><td colspan="2"><div class="row">${btn("extend", "入金確認 ＋1か月")}${btn("undo", "取り消し", "sub")}${btn("stop", l.stopped ? "再開" : "停止", "sub")}${btn("delete", "削除", "red")}</div></td></tr>`;
+  }).join("");
+  const pend = pending.map((a, i) => `<tr><td><b>${esc(a.name)}</b>(${esc(a.kana)})<br><span class="s">${esc(a.email)}・${esc(a.at)}</span></td><td>
+<form method="post" style="display:inline"><input type="hidden" name="act" value="issue"><input type="hidden" name="pending" value="${i}">
+<input type="hidden" name="name" value="${esc(a.name)}"><input type="hidden" name="email" value="${esc(a.email)}"><input type="hidden" name="kana" value="${esc(a.kana)}"><button>入金確認 → キー発行</button></form>
+<form method="post" style="display:inline"><input type="hidden" name="act" value="drop"><input type="hidden" name="pending" value="${i}"><button class="red">削除</button></form></td></tr>`).join("");
+  const nl = fresh && all[fresh];
+  const mail = nl ? `${nl.name} 様\n\nお振込みを確認しました。ありがとうございます。\nライセンスキーは次のとおりです(ご利用期限: ${nl.until})。\n\n${fresh}\n\n導入マニュアルの「CONFIG」に、次の1行を足してください。\nLICENSE_KEY=${fresh}\n\n${s.seller || ""}` : "";
+  const active = Object.values(all).filter((l) => !l.stopped && l.until >= today).length;
+  const html = `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>ライセンス管理</title>${STYLE}</head><body>
+<header>ライセンス管理</header><main>
+${nl ? `<div class="card" style="border-color:#B08D57"><h2>キーを発行しました → この文面をメールで送ってください</h2><textarea rows="10" id="m" readonly>${esc(mail)}</textarea>
+<div class="row"><button type="button" onclick="navigator.clipboard.writeText(document.getElementById('m').value).then(()=>this.textContent='コピーしました')">文面をコピー</button>
+<a class="btn sub" style="background:#fff;color:#B08D57;border:1px solid #B08D57" href="mailto:${esc(nl.email)}?subject=${encodeURIComponent("トーカレアシスタント ライセンスキー")}&body=${encodeURIComponent(mail)}">メールアプリで開く</a></div></div>` : ""}
+<div class="card"><h2>いま有効 ${active}人・月 ${(active * PRICE).toLocaleString()}円</h2><div class="s">申し込みページ: <a href="/lic/apply">${esc(url.origin)}/lic/apply</a>(これをお客さんに送る)</div></div>
+<div class="card"><h2>新しい申し込み ${pending.length}件</h2>${pending.length ? `<table>${pend}</table>` : '<div class="s">まだありません</div>'}</div>
+<div class="card"><h2>お客さん ${Object.keys(all).length}人</h2>${rows ? `<table>${rows}</table>` : '<div class="s">まだいません</div>'}
+<details style="margin-top:10px"><summary class="s">申し込みなしで手入力で発行する</summary><form method="post"><input type="hidden" name="act" value="issue">
+<label>お名前</label><input name="name" required><label>メール</label><input name="email"><label>振込名義</label><input name="kana"><button>発行(今日から1か月)</button></form></details></div>
+<div class="card"><h2>販売者の情報(申し込みページ・特商法の表記に出ます)</h2><form method="post"><input type="hidden" name="act" value="settings">
+${SETTINGS_FIELDS.map(([k, label, ph]) => `<label>${label}</label><input name="${k}" value="${esc(s[k])}" placeholder="${esc(ph)}">`).join("")}<button>保存</button></form>
+<div class="s" style="margin-top:6px"><a href="/lic/law">特商法の表記を確認</a></div></div>
+</main></body></html>`;
+  return new Response(html, { headers: H });
+}

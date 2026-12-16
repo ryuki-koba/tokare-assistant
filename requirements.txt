@@ -1,0 +1,6 @@
+playwright==1.49.1
+beautifulsoup4==4.12.3
+requests==2.32.3
+anthropic>=0.40.0
+icalendar>=6.0
+recurring-ical-events>=3.0

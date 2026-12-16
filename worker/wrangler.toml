@@ -1,0 +1,23 @@
+name = "toukare-bot"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+# 10分ごとに、AIオンの相手の新着に先回りして返信案を作っておく
+[triggers]
+crons = ["*/10 * * * *"]
+
+# 「npx wrangler kv namespace create KV」で出てきた id をここに貼る
+[[kv_namespaces]]
+binding = "KV"
+id = "ここにKVのIDを貼る"
+
+# スクリプトを文字列として読み込む
+[[rules]]
+type = "Text"
+globs = ["**/*.user.js"]
+fallthrough = true
+
+# 月額ライセンスの確認先(販売者)。お客さんの Worker はここで期限を確かめます
+[vars]
+LICENSE_SERVER = "https://toukare-bot.toukare-assist.workers.dev"

@@ -1,0 +1,141 @@
+name: セットアップ
+# 最初に1回「Run workflow」を押すだけ。Cloudflare の準備 → 公開 → トーカレに初ログイン → 導入リンクを表示 まで全部自動。
+# (worker/ を変えたときも自動で更新されます)
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ["worker/**", "richmenu/**", ".github/workflows/setup.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: toukare
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    # まだ設定(CONFIG)を登録していないコピーでは何もしない(赤い×やエラーメールを出さないため)
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.c.outputs.ok }}
+    steps:
+      - id: c
+        run: echo "ok=${{ github.event_name == 'workflow_dispatch' || secrets.CONFIG != '' || secrets.TOUKARE_EMAIL != '' }}" >> "$GITHUB_OUTPUT"
+  setup:
+    needs: gate
+    if: needs.gate.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: 設定を読み込む
+        run: bash scripts/load_config.sh
+        env:
+          CONFIG: ${{ secrets.CONFIG }}
+          S_TOUKARE_EMAIL: ${{ secrets.TOUKARE_EMAIL }}
+          S_GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          S_GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          S_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          S_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          S_GOOGLE_CALENDAR_ICS: ${{ secrets.GOOGLE_CALENDAR_ICS }}
+          S_LINE_CHANNEL_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
+          S_LINE_CHANNEL_TOKEN: ${{ secrets.LINE_CHANNEL_TOKEN }}
+          S_GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          S_LICENSE_KEY: ${{ secrets.LICENSE_KEY }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Cloudflare の準備(アカウント・保存領域・サブドメイン)
+        id: cf
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then echo "::error::CONFIG に CLOUDFLARE_API_TOKEN がありません"; exit 1; fi
+          API=https://api.cloudflare.com/client/v4
+          H="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          ACC=$(curl -fsS -H "$H" "$API/accounts" | jq -r '.result[0].id // empty')
+          if [ -z "$ACC" ]; then echo "::error::Cloudflare のトークンが使えません。「Edit Cloudflare Workers」で作り直してください"; exit 1; fi
+          echo "CLOUDFLARE_ACCOUNT_ID=$ACC" >> "$GITHUB_ENV"
+          KV=$(curl -fsS -H "$H" "$API/accounts/$ACC/storage/kv/namespaces?per_page=100" | jq -r '.result[] | select(.title=="toukare-bot-kv") | .id' | head -1)
+          if [ -z "$KV" ]; then
+            KV=$(curl -fsS -X POST -H "$H" -H "Content-Type: application/json" -d '{"title":"toukare-bot-kv"}' "$API/accounts/$ACC/storage/kv/namespaces" | jq -r '.result.id')
+          fi
+          sed -i "s/^id = .*/id = \"$KV\"/" worker/wrangler.toml
+          SUB=$(curl -sS -H "$H" "$API/accounts/$ACC/workers/subdomain" | jq -r '.result.subdomain // empty')
+          if [ -z "$SUB" ]; then
+            SUB="toukare-$(echo "$ACC" | cut -c1-8)"
+            curl -fsS -X PUT -H "$H" -H "Content-Type: application/json" -d "{\"subdomain\":\"$SUB\"}" "$API/accounts/$ACC/workers/subdomain" > /dev/null
+          fi
+          echo "url=https://toukare-bot.$SUB.workers.dev" >> "$GITHUB_OUTPUT"
+          echo "WORKER_URL=https://toukare-bot.$SUB.workers.dev" >> "$GITHUB_ENV"
+      - name: 公開(デプロイ)
+        working-directory: worker
+        run: npx --yes wrangler@3 deploy
+      - name: 秘密の値を Worker に登録
+        working-directory: worker
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for k in ANTHROPIC_API_KEY GH_REPO LINE_CHANNEL_SECRET LINE_CHANNEL_TOKEN GH_TOKEN LICENSE_KEY; do
+            if [ -n "${!k:-}" ]; then printf '%s' "${!k}" | npx --yes wrangler@3 secret put "$k" > /dev/null; fi
+          done
+          echo ok
+      - name: LINE の下部メニュー(LINE を使う人だけ)
+        if: env.LINE_CHANNEL_TOKEN != ''
+        run: |
+          set -uo pipefail
+          H="Authorization: Bearer $LINE_CHANNEL_TOKEN"
+          call() { out=$(curl -sS -w '\n%{http_code}' "$@"); code=${out##*$'\n'}; body=${out%$'\n'*}; [ "${code:0:1}" = 2 ] || { echo "$code $body" >&2; exit 1; }; printf '%s' "$body"; }
+          for id in $(call -H "$H" https://api.line.me/v2/bot/richmenu/list | jq -r '.richmenus[] | select(.name=="toukare-menu") | .richMenuId'); do
+            call -X DELETE -H "$H" "https://api.line.me/v2/bot/richmenu/$id" > /dev/null
+          done
+          ID=$(call -X POST -H "$H" -H "Content-Type: application/json" --data-binary @richmenu/menu.json https://api.line.me/v2/bot/richmenu | jq -r .richMenuId)
+          call -X POST -H "$H" -H "Content-Type: image/jpeg" --data-binary @richmenu/menu.jpg "https://api-data.line.me/v2/bot/richmenu/$ID/content" > /dev/null
+          call -X POST -H "$H" -H "Content-Length: 0" "https://api.line.me/v2/bot/user/all/richmenu/$ID" > /dev/null
+      - name: Worker の URL を保存
+        run: |
+          echo "{\"worker_url\": \"$WORKER_URL\"}" > config.json
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add config.json
+          git diff --cached --quiet || (git commit -m "Worker の URL を保存" && git push)
+      - name: 導入リンクを用意
+        run: |
+          set -euo pipefail
+          SEED="${LINE_CHANNEL_SECRET:-$ANTHROPIC_API_KEY}"
+          SECRET=$(printf '%s' "$SEED:kv" | sha256sum | cut -d' ' -f1)
+          for i in 1 2 3 4 5 6; do curl -fsS "$WORKER_URL/assist/ping" > /dev/null 2>&1 && break || sleep 5; done
+          TOK=$(curl -sS -H "Authorization: Bearer $SECRET" "$WORKER_URL/api/kv/assist_token" -w '\n%{http_code}' | { read -r body; read -r code; [ "$code" = 200 ] && echo "$body" || true; })
+          if [ -z "$TOK" ]; then
+            TOK=$(openssl rand -hex 18)
+            curl -fsS -X PUT -H "Authorization: Bearer $SECRET" --data-binary "$TOK" "$WORKER_URL/api/kv/assist_token" > /dev/null
+          fi
+          echo "INSTALL_URL=$WORKER_URL/assist/install?t=$TOK" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: トーカレに初ログイン(はじめの読み込み)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          pip install -q -r requirements.txt
+          python -m playwright install --with-deps chromium > /dev/null
+          python -m bot.check
+        env:
+          NOTIFY: "0"
+      - name: 完了 → 導入リンク
+        if: always()
+        run: |
+          {
+            echo "## ✅ セットアップ完了"
+            echo ""
+            echo "下のリンクを **スマホで** 開いて、出てくる手順どおりに進めてください(パソコンで開くと QR コードが出ます)。"
+            echo ""
+            echo "### 👉 [導入ページを開く](${INSTALL_URL:-})"
+            echo ""
+            echo "このリンクはあなた専用です。他の人に送らないでください。"
+            if grep -q '^LICENSE_SERVER' worker/wrangler.toml && [ -z "${LICENSE_KEY:-}" ]; then echo ""; echo "⚠️ ライセンスキーが未設定です。CONFIG に LICENSE_KEY=届いたキー を足して、もう一度セットアップしてください。"; fi
+            if [ -n "${LINE_CHANNEL_TOKEN:-}" ]; then echo ""; echo "LINE の Webhook URL: $WORKER_URL/line/webhook"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
