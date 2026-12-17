@@ -9,7 +9,8 @@ const getJSON = async (env, key, def = null) => {
   const v = await env.KV.get(key);
   return v === null ? def : JSON.parse(v);
 };
-const putJSON = (env, key, v) => env.KV.put(key, JSON.stringify(v));
+// 書き込みは失敗しても止めない(無料枠の上限に達した日でも読むだけで動けるように)
+const putJSON = (env, key, v) => env.KV.put(key, JSON.stringify(v)).catch(() => {});
 
 const nowJst = () => {
   const d = new Date(Date.now() + 9 * 3600 * 1000);
@@ -24,8 +25,11 @@ export async function refreshList(env) {
   if (!fresh) return { chats: old, fresh: false };
   const ids = new Set(fresh.map((c) => c.id));
   const merged = [...fresh, ...old.filter((c) => !ids.has(c.id))].slice(0, 50);
-  await putJSON(env, "chats", merged);
-  await putJSON(env, "chats_updated", nowJst());
+  // 中身が変わったときだけ保存(10分ごとの定期処理で無駄に書き込まない)
+  if (JSON.stringify(merged) !== JSON.stringify(old)) {
+    await putJSON(env, "chats", merged);
+    await putJSON(env, "chats_updated", nowJst());
+  }
   return { chats: merged, fresh: true };
 }
 

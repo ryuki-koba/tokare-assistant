@@ -374,7 +374,7 @@ export async function makeDrafts(env, { pid, partner, messages, profile, photo, 
   if (pid && drafts.length) {
     const ver = (await env.KV.get("slot_picks_ver")) || "0";
     await env.KV.put(`draft_cache:${pid}`, JSON.stringify({ key: lastKey(messages), ver, drafts, at: Date.now() }),
-      { expirationTtl: 86400 });
+      { expirationTtl: 86400 }).catch(() => {}); // 上限の日でも案は返す
   }
   return drafts;
 }

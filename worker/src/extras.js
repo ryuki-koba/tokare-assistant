@@ -7,7 +7,11 @@ const getJSON = async (env, key, def = null) => {
   const v = await env.KV.get(key);
   return v === null ? def : JSON.parse(v);
 };
-const putJSON = (env, key, v, opt) => env.KV.put(key, JSON.stringify(v), opt);
+const putJSON = (env, key, v, opt) => env.KV.put(key, JSON.stringify(v), opt).catch(() => {});
+// 前と同じなら書き込まない(無料枠は1日1000回まで)
+const putIfChanged = async (env, key, v, before) => {
+  if (JSON.stringify(v) !== JSON.stringify(before)) await putJSON(env, key, v);
+};
 const jst = () => new Date(Date.now() + 9 * 3600 * 1000);
 const today = () => jst().toISOString().slice(0, 10);
 const stamp = () => {
@@ -24,10 +28,18 @@ export async function bump(env, fields, day = today()) {
   await putJSON(env, key, s, { expirationTtl: 86400 * 120 });
 }
 
-export async function recordEvent(env, { kind, src, msg }) {
+// 画面からは10件ずつまとめて届く(1件ごとに書き込むと無料枠を使い切るため)
+export async function recordEvent(env, { kind, src, msg, n, likes, skips, msgs }) {
   const src2 = ["search", "thanks", "foot", "cloud"].includes(src) ? src : "search";
-  if (kind === "like") await bump(env, { [`like_${src2}`]: 1, ...(msg ? { msg: 1 } : {}) });
-  else if (kind === "skip") await bump(env, { [`skip_${src2}`]: 1 });
+  const c = (x) => Math.max(0, Math.min(1000, parseInt(x, 10) || 0));
+  if (kind === "batch") {
+    const f = {};
+    if (c(likes)) f[`like_${src2}`] = c(likes);
+    if (c(skips)) f[`skip_${src2}`] = c(skips);
+    if (c(msgs)) f.msg = c(msgs);
+    if (Object.keys(f).length) await bump(env, f);
+  } else if (kind === "like") await bump(env, { [`like_${src2}`]: c(n) || 1, ...(msg ? { msg: 1 } : {}) });
+  else if (kind === "skip") await bump(env, { [`skip_${src2}`]: c(n) || 1 });
 }
 
 // ---------- AI相性チェック(速さ優先で小さいモデル) ----------
@@ -131,7 +143,7 @@ export async function cloudTick(env) {
     const r = await post("/search/listed_users", { page: c.page });
     queue = idsIn(await r.text()).filter((id) => !seen.has(id));
   }
-  let liked = 0, looked = 0;
+  let liked = 0, looked = 0, skippedNow = 0;
   for (const id of queue) {
     if (liked >= PER_TICK || looked >= 15 || c.done >= c.count) break;
     looked++;
@@ -150,7 +162,7 @@ export async function cloudTick(env) {
     }
     if (why) {
       c.skipped = (c.skipped || 0) + 1;
-      await bump(env, { skip_cloud: 1 });
+      skippedNow++;
       continue;
     }
     await new Promise((res) => setTimeout(res, 1500 + Math.random() * 2500)); // 人っぽい間隔
@@ -159,9 +171,9 @@ export async function cloudTick(env) {
     if (!lr || !lr.ok || !/user_buttons/.test(lt) || lt.includes(`post_like(${id})`)) continue;
     liked++;
     c.done = (c.done || 0) + 1;
-    await bump(env, { like_cloud: 1 });
   }
-  await putJSON(env, "cloud_seen", [...seen].slice(-5000));
+  if (liked || skippedNow) await bump(env, { ...(liked ? { like_cloud: liked } : {}), ...(skippedNow ? { skip_cloud: skippedNow } : {}) });
+  if (looked) await putJSON(env, "cloud_seen", [...seen].slice(-5000));
   await save(`今日 ${c.done}/${c.count}人にいいね・飛ばした ${c.skipped || 0}人`);
   return liked;
 }
@@ -169,9 +181,11 @@ export async function cloudTick(env) {
 // ---------- 新しいマッチ: 一覧に初めて出た人を記録し、1通目の案を先に作っておく ----------
 const MAX_FIRST = 2;
 export async function trackMatches(env, chats) {
-  const known = new Set((await getJSON(env, "known_chats", null)) || []);
+  const knownBefore = (await getJSON(env, "known_chats", null)) || [];
+  const known = new Set(knownBefore);
   const first = known.size === 0;
   const log = (await getJSON(env, "match_log", {})) || {};
+  const logBefore = JSON.parse(JSON.stringify(log));
   let added = 0;
   for (const c of chats) {
     if (known.has(c.id)) continue;
@@ -181,12 +195,13 @@ export async function trackMatches(env, chats) {
     added++;
   }
   if (added) await bump(env, { match: added });
-  await putJSON(env, "known_chats", [...known].slice(-2000));
+  await putIfChanged(env, "known_chats", [...known].slice(-2000), knownBefore);
 
   // 1週間以内のマッチで、まだ自分から送っていない人
   const week = Date.now() - 7 * 86400 * 1000;
   for (const [pid, v] of Object.entries(log)) if (v.at < week) delete log[pid];
-  const ready = new Set((await getJSON(env, "first_ready", [])) || []);
+  const readyBefore = (await getJSON(env, "first_ready", [])) || [];
+  const ready = new Set(readyBefore);
   let work = 0;
   for (const c of chats) {
     const v = log[c.id];
@@ -209,8 +224,8 @@ export async function trackMatches(env, chats) {
     } catch (e) { /* 次の回にまた試す */ }
   }
   for (const id of [...ready]) if (!log[id] || log[id].sent) ready.delete(id);
-  await putJSON(env, "match_log", log);
-  await putJSON(env, "first_ready", [...ready]);
+  await putIfChanged(env, "match_log", log, logBefore);
+  await putIfChanged(env, "first_ready", [...ready], readyBefore);
   return added;
 }
 

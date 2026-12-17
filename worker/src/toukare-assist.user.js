@@ -448,6 +448,20 @@
       setTimeout(go, 800);
     }
 
+    // 成績用の数は10件ずつまとめて送る(1件ずつだと保存回数の無料枠を使い切るため)
+    let pend = { likes: 0, skips: 0, msgs: 0 };
+    function flushTally() {
+      if (!pend.likes && !pend.skips && !pend.msgs) return;
+      const b = pend;
+      pend = { likes: 0, skips: 0, msgs: 0 };
+      api("/assist/event", { kind: "batch", src: cloudRun ? "cloud" : modeKey, ...b }).catch(() => {});
+    }
+    window.addEventListener("pagehide", () => flushTally());
+    function tally(k) {
+      pend[k]++;
+      if (k === "likes" && cfg.msg && modeKey !== "thanks") pend.msgs++;
+      if (pend.likes + pend.skips >= 10) flushTally();
+    }
     const sleep = (ms) => new Promise((r) => {
       if (stop) return r();
       const t = setTimeout(r, ms);
@@ -633,7 +647,7 @@
             } catch (e) { aiNote = "AI判定できず"; }
           }
           if (why) {
-            api("/assist/event", { kind: "skip", src: cloudRun ? "cloud" : modeKey }).catch(() => {});
+            tally("skips");
             skipped++;
             pop.step(1, "skip", "飛ばします（" + why + "）");
             if (c) { c.classList.remove("ta-now"); c.classList.add("ta-skip"); }
@@ -670,7 +684,7 @@
             if (b) { b.textContent = "マッチ！"; b.removeAttribute("href"); }
           }
           pop.step(3, "ok", modeKey === "thanks" ? "マッチしました" : "いいねしました");
-          api("/assist/event", { kind: "like", src: cloudRun ? "cloud" : modeKey, msg: !!cfg.msg && modeKey !== "thanks" }).catch(() => {});
+          tally("likes");
           // メッセージ付きいいね(プレミアム): 書いてあれば、いいねの後にメッセージも送る
           if (cfg.msg && msgOk && modeKey !== "thanks" && !stop) {
             pop.step(4, "run");
@@ -717,6 +731,7 @@
     }
 
     function finish(msg) {
+      flushTally();
       if (finished) return;
       finished = true;
       try { wake && wake.release(); } catch (e) {}

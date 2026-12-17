@@ -48,7 +48,12 @@ export async function tk(env, path, opts = {}) {
   try { if (rawUa) ua = JSON.parse(rawUa); } catch (e) { ua = rawUa; }
   const headers = Object.assign({ "User-Agent": ua, Cookie: cookieHeader(jar), "Accept-Language": "ja-JP" }, opts.headers || {});
   const res = await fetch(BASE + path, { method: opts.method || "GET", headers, body: opts.body, redirect: "manual" });
-  if (mergeSetCookies(jar, res)) await env.KV.put("session_storage", JSON.stringify(jar));
+  // ログインの合鍵(クッキー)は毎回少しずつ変わる。毎回保存すると無料枠の書き込み回数(1日1000回)をすぐ使い切るので、
+  // 変わっていても保存は30分に1回まで(古いものでもログインは保たれる)
+  if (mergeSetCookies(jar, res) && Date.now() - (jar.savedAt || 0) > 30 * 60e3) {
+    jar.savedAt = Date.now();
+    await env.KV.put("session_storage", JSON.stringify(jar)).catch(() => {});
+  }
   return res;
 }
 
