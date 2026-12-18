@@ -1,29 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ff6f91"/>
-      <stop offset="1" stop-color="#6a1b6e"/>
-    </linearGradient>
-    <linearGradient id="heart" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ff5c8a"/>
-      <stop offset="1" stop-color="#e0245e"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b1d2e"/>
+      <stop offset="1" stop-color="#07080d"/>
     </linearGradient>
     <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#fff3b0"/>
-      <stop offset="1" stop-color="#ffc83d"/>
+      <stop offset="0" stop-color="#f3dfa8"/>
+      <stop offset=".5" stop-color="#c9a45c"/>
+      <stop offset="1" stop-color="#9a7638"/>
+    </linearGradient>
+    <linearGradient id="city" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c9a45c" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#c9a45c" stop-opacity=".08"/>
     </linearGradient>
   </defs>
   <rect width="1024" height="1024" fill="url(#bg)"/>
-  <!-- speech bubble shadow -->
-  <path d="M512 250c-176 0-318 116-318 262 0 82 45 155 116 203l-26 116 128-72c32 9 65 14 100 14 176 0 318-116 318-261S688 250 512 250z" fill="#3d0b40" opacity=".25" transform="translate(0 22)"/>
-  <!-- speech bubble -->
-  <path d="M512 250c-176 0-318 116-318 262 0 82 45 155 116 203l-26 116 128-72c32 9 65 14 100 14 176 0 318-116 318-261S688 250 512 250z" fill="#fff"/>
-  <!-- heart -->
-  <path d="M512 640c-12 0-150-86-150-190 0-52 40-90 88-90 30 0 52 15 62 36 10-21 32-36 62-36 48 0 88 38 88 90 0 104-138 190-150 190z" fill="url(#heart)"/>
-  <!-- sparkles -->
-  <path d="M800 150c10 70 30 90 100 100-70 10-90 30-100 100-10-70-30-90-100-100 70-10 90-30 100-100z" fill="url(#gold)"/>
-  <path d="M690 110c5 34 15 44 49 49-34 5-44 15-49 49-5-34-15-44-49-49 34-5 44-15 49-49z" fill="#fff3b0"/>
-  <!-- AI badge -->
-  <rect x="640" y="700" width="250" height="150" rx="75" fill="#2b0a2e"/>
-  <text x="765" y="808" text-anchor="middle" font-family="Noto Sans CJK JP, sans-serif" font-weight="900" font-size="110" fill="url(#gold)">AI</text>
+  <!-- night city skyline -->
+  <path d="M0 1024V840h60v-50h40v50h50V760h30v-40h20v40h30v120h60V800h70v-90h16l14-60 14 60h16v90h40v70h50V820h80v-60h50v40h40V700h20V640l20-30 20 30v60h20v100h50v-60h60v80h50V780h40v-40h40v40h40v60h50v184z" fill="url(#city)"/>
+  <!-- thin frame -->
+  <rect x="92" y="92" width="840" height="840" rx="40" fill="none" stroke="url(#gold)" stroke-width="6" opacity=".9"/>
+  <!-- AI in serif -->
+  <text x="512" y="560" text-anchor="middle" font-family="Noto Serif CJK JP, serif" font-weight="600" font-size="330" letter-spacing="10" fill="url(#gold)">AI</text>
+  <!-- small heart -->
+  <path d="M512 690c-5 0-62-36-62-79 0-22 17-37 37-37 12 0 21 6 25 15 4-9 13-15 25-15 20 0 37 15 37 37 0 43-57 79-62 79z" fill="url(#gold)"/>
+  <!-- sparkle -->
+  <path d="M760 180c7 48 21 62 69 69-48 7-62 21-69 69-7-48-21-62-69-69 48-7 62-21 69-69z" fill="#f3dfa8"/>
+  <line x1="372" y1="300" x2="652" y2="300" stroke="url(#gold)" stroke-width="3" opacity=".7"/>
 </svg>
