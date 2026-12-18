@@ -40,6 +40,10 @@ def get(key, default=None):
 def put(key, value):
     r = requests.put(f"{_base()}/api/kv/{key}", headers=_headers(),
                      data=json.dumps(value, ensure_ascii=False).encode("utf-8"), timeout=20)
+    if r.status_code >= 500 or r.status_code == 429:
+        # Cloudflare の無料枠(書き込み1日1000回)に達した日は保存できない。処理は止めずに続ける
+        print(f"[kv] {key} を保存できませんでした({r.status_code})")
+        return
     r.raise_for_status()
 
 
