@@ -21,6 +21,19 @@
   const TOKEN = "__TOKEN__";
   const GOLD = "#B08D57";
 
+  // ---------- ホーム画面に置いたときのアイコンと名前 ----------
+  // 「ホーム画面に追加」で、トーカレAIのアイコンと名前になるようにする
+  try {
+    document.querySelectorAll('link[rel="apple-touch-icon"],link[rel="apple-touch-icon-precomposed"],link[rel="manifest"],meta[name="apple-mobile-web-app-title"]').forEach((el) => el.remove());
+    const icon = document.createElement("link");
+    icon.rel = "apple-touch-icon";
+    icon.href = WORKER + "/assist/icon.png";
+    const title = document.createElement("meta");
+    title.name = "apple-mobile-web-app-title";
+    title.content = "トーカレAI";
+    document.head.append(icon, title);
+  } catch (e) {}
+
   // ---------- 通信 ----------
   function api(path, body) {
     const opts = {

@@ -5,6 +5,7 @@ import LOADER from "./loader.user.js";
 import { getKnowledge, renderKnowledge, saveKnowledge, knowledgePage } from "./knowledge.js";
 import { fitScore, recordEvent, getCloud, setCloud, statsPage } from "./extras.js";
 import { installPage } from "./install.js";
+import ICON from "./icon.js";
 import { licenseState, expiredScript, soonBanner, renewLicense } from "./lic.js";
 
 const CORS = {
@@ -39,6 +40,12 @@ export async function assistApi(req, env, url) {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
 
   if (url.pathname === "/assist/ping") return new Response("ok", { headers: CORS });
+
+  // ホーム画面用アイコン(誰でも取れる画像。個人情報は含まない)
+  if (url.pathname === "/assist/icon.png") {
+    const bin = Uint8Array.from(atob(ICON), (c) => c.charCodeAt(0));
+    return new Response(bin, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" } });
+  }
 
   // 導入ページ(機種ごとの手順とインストールボタン)
   if (url.pathname === "/assist/install") {
